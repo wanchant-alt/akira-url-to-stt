@@ -219,8 +219,7 @@ def friendly_ytdlp_error(err: str, platform: str) -> str:
 
 
 def ytdlp_base():
-    args = ["yt-dlp", "--no-playlist", "--no-warnings", "--no-progress", "--socket-timeout", "30",
-            "--js-runtimes", "node", "--remote-components", "ejs:github"]
+    args = ["yt-dlp", "--no-playlist", "--no-warnings", "--no-progress", "--socket-timeout", "30"]
     if YTDLP_COOKIES and os.path.exists(YTDLP_COOKIES):
         args += ["--cookies", YTDLP_COOKIES]
     return args
@@ -475,14 +474,21 @@ class JobIn(BaseModel):
     url: str
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     return {"status": "ok"}
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
 def root():
-    return {"service": "akira-url-to-stt", "status": "ok"}
+    body = """<div class="hero"><h1>🎬 Akira ถอดเสียงคลิปวิดีโอ</h1><div class="sub">สถานะระบบ: ✅ พร้อมใช้งาน</div>
+<div class="meta"><span class="chip">📺 YouTube</span><span class="chip">🎵 TikTok</span><span class="chip">📸 Instagram</span><span class="chip">📘 Facebook</span></div></div>
+<div class="card"><h2>วิธีใช้งานผ่าน LINE บอท Akira</h2>
+<p class="summary">1. ส่งลิงก์คลิปจาก YouTube (พร้อมคำว่า "ถอดเสียง"), TikTok, Instagram หรือ Facebook เข้าแชต LINE บอท Akira
+2. บอทจะตอบกลับทันทีพร้อมปุ่ม "🔄 ดูผลลัพธ์ใน LINE" และลิงก์หน้าเว็บที่รีเฟรชเอง
+3. เมื่อเสร็จแล้วสามารถอ่านสรุปภาษาไทย คัดลอกข้อความ หรือดาวน์โหลดไฟล์ TXT / SRT / VTT ได้เลย</p>
+<p class="muted">หมายเหตุ: ระบบรันบนแพ็กเกจฟรี หากไม่ได้ใช้งานเกิน 15 นาที คลิปแรกอาจใช้เวลาปลุกเซิร์ฟเวอร์ประมาณ 30–50 วินาที</p></div>"""
+    return HTMLResponse(page_shell("Akira ถอดเสียงคลิปวิดีโอ", body, False), headers=NO_STORE)
 
 
 @app.post("/api/jobs", status_code=202)
