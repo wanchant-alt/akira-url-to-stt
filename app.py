@@ -34,6 +34,7 @@ CACHE_DIR = os.environ.get("STT_CACHE_DIR", "/tmp/stt_jobs")
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
 AUDIO_BITRATE = os.environ.get("AUDIO_BITRATE", "40k")
 YTDLP_COOKIES = os.environ.get("YTDLP_COOKIES_FILE", "")
+YOUTUBE_GEMINI_FALLBACK = os.environ.get("YOUTUBE_GEMINI_FALLBACK", "1") == "1"
 
 os.makedirs(CACHE_DIR, exist_ok=True)
 
@@ -203,6 +204,8 @@ def run_cmd(args, timeout):
 
 def friendly_ytdlp_error(err: str, platform: str) -> str:
     e = (err or "").lower()
+    if "not a bot" in e:
+        return f"{platform} ปฏิเสธการดึงไฟล์จากเซิร์ฟเวอร์ชั่วคราว ลองใหม่อีกครั้งภายหลัง หรือใช้คลิปจากแพลตฟอร์มอื่น"
     if "private" in e or "login" in e or "sign in" in e or "cookies" in e or "log in" in e:
         return f"คลิปนี้จาก {platform} ต้องล็อกอินหรือเป็นคลิปส่วนตัว ระบบดึงเสียงไม่ได้ ลองใช้คลิปสาธารณะนะ"
     if "not available" in e or "removed" in e or "404" in e or "does not exist" in e:
@@ -215,7 +218,8 @@ def friendly_ytdlp_error(err: str, platform: str) -> str:
 
 
 def ytdlp_base():
-    args = ["yt-dlp", "--no-playlist", "--no-warnings", "--no-progress", "--socket-timeout", "30"]
+    args = ["yt-dlp", "--no-playlist", "--no-warnings", "--no-progress", "--socket-timeout", "30",
+            "--js-runtimes", "node", "--remote-components", "ejs:github"]
     if YTDLP_COOKIES and os.path.exists(YTDLP_COOKIES):
         args += ["--cookies", YTDLP_COOKIES]
     return args
@@ -244,7 +248,7 @@ def pipeline(job_id: str) -> None:
                 except ValueError:
                     pass
             else:
-                log.info("metadata failed for %s: %s", job_id, (r.stderr or "")[-300:])
+                log.info("metadata failed for %s: %s", job_id, (r.stderr or "").strip()[-600:])
             if duration is not None and float(duration) > MAX_DURATION_SEC:
                 raise PipelineError(f"คลิปยาว {fmt_duration(duration)} เกินที่รองรับ (ไม่เกิน {MAX_DURATION_SEC // 60} นาที)")
             update_job(job_id, title=title, duration_sec=duration, duration_text=fmt_duration(duration),
@@ -256,7 +260,14 @@ def pipeline(job_id: str) -> None:
                                         "-o", out_tpl, url], timeout=240)
             files = [f for f in os.listdir(workdir) if f.startswith("src.")]
             if r.returncode != 0 or not files:
-                raise PipelineError(friendly_ytdlp_error(r.stderr, platform))
+                err = (r.stderr or "").strip()
+                log.info("download failed for %s: %s", job_id, err[-600:])
+                if platform == "YouTube" and YOUTUBE_GEMINI_FALLBACK:
+                    # YouTube often blocks data-center IPs ("Sign in to confirm you're not a bot").
+                    # Gemini free tier can read public YouTube videos straight from the URL.
+                    youtube_via_gemini(job_id, url, title, duration)
+                    return
+                raise PipelineError(friendly_ytdlp_error(err, platform))
             src = os.path.join(workdir, files[0])
 
             update_job(job_id, step="กำลังแปลงไฟล์เสียง")
@@ -283,16 +294,7 @@ def pipeline(job_id: str) -> None:
 
             update_job(job_id, step="กำลังถอดเสียงและสรุปด้วย AI")
             result = gemini_transcribe(audio, title, platform, duration)
-            segments = normalize_segments(result.get("segments"), duration)
-            transcript = "\n".join(s["text"] for s in segments).strip()
-            summary = str(result.get("summary") or "").strip()
-            if not transcript and not summary:
-                raise PipelineError("AI ไม่พบเสียงพูดในคลิปนี้")
-            job = update_job(job_id, language=str(result.get("language") or "").strip() or "ไม่ทราบ",
-                             summary=summary, segments=segments, transcript=transcript)
-            job["files"] = {"txt": build_txt(job), "srt": build_srt(segments), "vtt": build_vtt(segments)}
-            job.update(status="done", step="เสร็จแล้ว", error=None)
-            save_job(job)
+            finish_job(job_id, result, duration)
             log.info("job %s done (%s)", job_id, platform)
         except PipelineError as e:
             update_job(job_id, status="failed", step="ไม่สำเร็จ", error=str(e))
@@ -303,6 +305,41 @@ def pipeline(job_id: str) -> None:
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
+
+
+YT_ID_RE = re.compile(r"(?:v=|youtu\.be/|shorts/|live/|embed/)([A-Za-z0-9_-]{11})")
+
+
+def youtube_via_gemini(job_id: str, url: str, title: str, duration) -> None:
+    m = YT_ID_RE.search(url)
+    canon = f"https://www.youtube.com/watch?v={m.group(1)}" if m else url
+    if not title:
+        try:
+            o = httpx.get("https://www.youtube.com/oembed", params={"url": canon, "format": "json"}, timeout=15)
+            if o.status_code == 200:
+                title = str(o.json().get("title") or "")[:200]
+        except httpx.HTTPError:
+            pass
+    update_job(job_id, title=title, step="กำลังถอดเสียงและสรุปด้วย AI")
+    result = gemini_transcribe(b"", title, "YouTube", duration, youtube_url=canon)
+    finish_job(job_id, result, duration)
+    log.info("job %s done (YouTube via Gemini URL)", job_id)
+
+
+def finish_job(job_id: str, result: dict, duration) -> None:
+    segments = normalize_segments(result.get("segments"), duration)
+    transcript = "\n".join(s["text"] for s in segments).strip()
+    summary = str(result.get("summary") or "").strip()
+    if not transcript and not summary:
+        raise PipelineError("AI ไม่พบเสียงพูดในคลิปนี้")
+    if duration is None and segments:
+        duration = segments[-1]["end_sec"]
+    job = update_job(job_id, language=str(result.get("language") or "").strip() or "ไม่ทราบ",
+                     summary=summary, segments=segments, transcript=transcript,
+                     duration_sec=duration, duration_text=fmt_duration(duration))
+    job["files"] = {"txt": build_txt(job), "srt": build_srt(segments), "vtt": build_vtt(segments)}
+    job.update(status="done", step="เสร็จแล้ว", error=None)
+    save_job(job)
 
 PROMPT = """คุณเป็นระบบถอดเสียงและสรุปคลิปวิดีโอ
 งาน:
@@ -315,17 +352,20 @@ PROMPT = """คุณเป็นระบบถอดเสียงและ�
 ห้ามแต่งเนื้อหาที่ไม่มีในเสียง"""
 
 
-def gemini_transcribe(audio: bytes, title: str, platform: str, duration) -> dict:
+def gemini_transcribe(audio: bytes, title: str, platform: str, duration, youtube_url: str = "") -> dict:
     if not GEMINI_API_KEY:
         raise PipelineError("ระบบยังไม่ได้ตั้งค่า AI")
-    b64 = base64.b64encode(audio).decode()
     hint = f"ชื่อคลิป: {title or '-'} | แพลตฟอร์ม: {platform} | ความยาว: {fmt_duration(duration) or '-'}"
+    if youtube_url:
+        media = {"file_data": {"file_uri": youtube_url}}
+    else:
+        media = {"inline_data": {"mime_type": "audio/mp3", "data": base64.b64encode(audio).decode()}}
+    gen = {"responseMimeType": "application/json", "temperature": 0.1}
+    if youtube_url:
+        gen["mediaResolution"] = "MEDIA_RESOLUTION_LOW"
     body = {
-        "contents": [{"role": "user", "parts": [
-            {"inline_data": {"mime_type": "audio/mp3", "data": b64}},
-            {"text": PROMPT + "\n" + hint},
-        ]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+        "contents": [{"role": "user", "parts": [media, {"text": PROMPT + "\n" + hint}]}],
+        "generationConfig": gen,
     }
     last = ""
     with httpx.Client(timeout=httpx.Timeout(240.0, connect=20.0)) as client:
