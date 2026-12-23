@@ -565,7 +565,7 @@ def job_public(job: dict, base: str) -> dict:
         "duration_sec": job.get("duration_sec"), "duration_text": job.get("duration_text", ""),
         "language": job.get("language", ""), "category": job.get("category", "") or ("อื่นๆ" if job.get("status") == "done" else ""),
         "summary": job.get("summary", ""),
-        "transcript_preview": tr[:600], "transcript": tr,
+        "transcript_preview": tr[:600], "transcript": tr, "url": job.get("url", ""),
         "view_url": view, "download_urls": dl, "error": job.get("error"),
     }
 
