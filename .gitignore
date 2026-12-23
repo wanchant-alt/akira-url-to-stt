@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+*.secret
+secrets/
+cookies*.txt
+*.mp3
+*.m4a
+*.webm
+stt_jobs/
