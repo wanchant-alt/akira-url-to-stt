@@ -34,6 +34,8 @@ CACHE_DIR = os.environ.get("STT_CACHE_DIR", "/tmp/stt_jobs")
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
 AUDIO_BITRATE = os.environ.get("AUDIO_BITRATE", "40k")
 YTDLP_COOKIES = os.environ.get("YTDLP_COOKIES_FILE", "")
+CLIP_CATEGORIES = ["AI/เทคโนโลยี", "งาน/ราชการ", "การเงิน/ลงทุน", "อาหาร/สูตรอาหาร", "สุขภาพ", "ท่องเที่ยว",
+                   "ธุรกิจ/ค้าขาย", "ความรู้/พัฒนาตัวเอง", "ข่าว/สังคม", "บันเทิง", "อื่นๆ"]
 YOUTUBE_GEMINI_FALLBACK = os.environ.get("YOUTUBE_GEMINI_FALLBACK", "1") == "1"
 YOUTUBE_PREFER_GEMINI = os.environ.get("YOUTUBE_PREFER_GEMINI", "1") == "1"
 
@@ -178,6 +180,7 @@ def build_txt(job: dict) -> str:
         f"แพลตฟอร์ม: {job.get('platform') or '-'}",
         f"ความยาว: {job.get('duration_text') or '-'}",
         f"ภาษา: {job.get('language') or '-'}",
+        f"หมวดหมู่: {job.get('category') or 'อื่นๆ'}",
         f"ลิงก์: {job.get('url') or '-'}",
         "",
         "===== สรุปภาษาไทย =====",
@@ -339,11 +342,46 @@ def finish_job(job_id: str, result: dict, duration) -> None:
     if duration is None and segments:
         duration = segments[-1]["end_sec"]
     job = update_job(job_id, language=str(result.get("language") or "").strip() or "ไม่ทราบ",
+                     category=pick_category(result.get("category"), (job_title(job_id) + " " + summary + " " + transcript)),
                      summary=summary, segments=segments, transcript=transcript,
                      duration_sec=duration, duration_text=fmt_duration(duration))
     job["files"] = {"txt": build_txt(job), "srt": build_srt(segments), "vtt": build_vtt(segments)}
     job.update(status="done", step="เสร็จแล้ว", error=None)
     save_job(job)
+
+
+CATEGORY_KEYWORDS = [
+    ("AI/เทคโนโลยี", r"\bai\b|เอไอ|ปัญญาประดิษฐ์|เทคโนโลยี|แอป|โปรแกรม|คอมพิวเตอร์|มือถือ|ไอที|ซอฟต์แวร์|chatgpt|gemini"),
+    ("งาน/ราชการ", r"ราชการ|หนังสือราชการ|หน่วยงาน|กรม|กระทรวง|พม\.|ประชุม|โครงการ|อบรม|หนังสือ|บันทึกข้อความ|ผู้บริหาร"),
+    ("การเงิน/ลงทุน", r"การเงิน|ลงทุน|หุ้น|กองทุน|ดอกเบี้ย|เงินออม|ออมเงิน|หนี้|สินเชื่อ|ภาษี|คริปโต|bitcoin"),
+    ("อาหาร/สูตรอาหาร", r"สูตรอาหาร|อาหาร|ทำอาหาร|เมนู|ร้านอาหาร|ขนม|เครื่องดื่ม|วัตถุดิบ|หม่าล่า"),
+    ("สุขภาพ", r"สุขภาพ|ออกกำลัง|อาหารเสริม|โรค|หมอ|โรงพยาบาล|ยา|นอนหลับ|โภชนาการ"),
+    ("ท่องเที่ยว", r"ท่องเที่ยว|เที่ยว|ทริป|โรงแรม|ที่พัก|ทะเล|ภูเขา|ต่างประเทศ"),
+    ("ธุรกิจ/ค้าขาย", r"ธุรกิจ|ค้าขาย|ขายของ|ร้านค้า|การตลาด|ลูกค้า|ยอดขาย|ออนไลน์.*ขาย|startup"),
+    ("ความรู้/พัฒนาตัวเอง", r"ความรู้|พัฒนาตัวเอง|ทักษะ|เรียนรู้|ภาษาอังกฤษ|ภาษาไทย|มารยาท|แรงบันดาลใจ|mindset|นิสัย"),
+    ("ข่าว/สังคม", r"ข่าว|สังคม|การเมือง|เศรษฐกิจ|เหตุการณ์|รัฐบาล"),
+    ("บันเทิง", r"บันเทิง|เพลง|หนัง|ละคร|ซีรีส์|ดารา|เกม|ตลก|คอนเสิร์ต"),
+]
+
+
+def job_title(job_id: str) -> str:
+    j = get_job(job_id) or {}
+    return str(j.get("title") or "")
+
+
+def pick_category(value, text: str = "") -> str:
+    v = str(value or "").strip()
+    for c in CLIP_CATEGORIES:
+        if v == c:
+            return c
+    for c in CLIP_CATEGORIES:
+        if v and (v in c or c in v):
+            return c
+    t = (text or "").lower()
+    for c, rx in CATEGORY_KEYWORDS:
+        if re.search(rx, t, re.I):
+            return c
+    return "อื่นๆ"
 
 PROMPT = """คุณเป็นระบบถอดเสียงและสรุปคลิปวิดีโอ
 งาน:
@@ -351,8 +389,9 @@ PROMPT = """คุณเป็นระบบถอดเสียงและ�
 2) แบ่งเป็นช่วง (segment) ช่วงละประมาณ 1 ประโยคหรือ 3-10 วินาที พร้อมเวลาเริ่ม/จบเป็นวินาที (ตัวเลข)
 3) ระบุภาษาที่พูด เป็นชื่อภาษาภาษาไทย เช่น "ไทย", "อังกฤษ", "จีน", "ญี่ปุ่น"
 4) เขียนสรุปเป็นภาษาไทย: ย่อหน้าสั้น 2-4 ประโยค ตามด้วยบรรทัดว่าง แล้วตามด้วยหัวข้อสำคัญ 3-6 ข้อ แต่ละข้อขึ้นต้นด้วย "• "
+5) เลือกหมวดหมู่ของคลิป 1 หมวด จากรายการนี้เท่านั้น: "AI/เทคโนโลยี", "งาน/ราชการ", "การเงิน/ลงทุน", "อาหาร/สูตรอาหาร", "สุขภาพ", "ท่องเที่ยว", "ธุรกิจ/ค้าขาย", "ความรู้/พัฒนาตัวเอง", "ข่าว/สังคม", "บันเทิง", "อื่นๆ"
 ตอบเป็น JSON เท่านั้น ตามรูปแบบ:
-{"language": "...", "summary": "...", "segments": [{"start_sec": 0.0, "end_sec": 3.5, "text": "..."}]}
+{"language": "...", "category": "...", "summary": "...", "segments": [{"start_sec": 0.0, "end_sec": 3.5, "text": "..."}]}
 ห้ามแต่งเนื้อหาที่ไม่มีในเสียง"""
 
 
@@ -524,7 +563,8 @@ def job_public(job: dict, base: str) -> dict:
         "job_id": job["job_id"], "status": job["status"], "step": job.get("step", ""),
         "platform": job.get("platform", ""), "title": job.get("title", ""),
         "duration_sec": job.get("duration_sec"), "duration_text": job.get("duration_text", ""),
-        "language": job.get("language", ""), "summary": job.get("summary", ""),
+        "language": job.get("language", ""), "category": job.get("category", "") or ("อื่นๆ" if job.get("status") == "done" else ""),
+        "summary": job.get("summary", ""),
         "transcript_preview": tr[:600], "transcript": tr,
         "view_url": view, "download_urls": dl, "error": job.get("error"),
     }
@@ -572,7 +612,7 @@ PAGE_CSS = """
 .card{background:#fff;border-radius:16px;padding:16px;margin-top:14px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
 .card h2{font-size:16px;margin:0 0 10px;color:#1e2a46}
 .meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
-.chip{background:#eef2f8;color:#1e2a46;border-radius:999px;padding:4px 10px;font-size:13px}
+.chip.cat{background:#fff4d6;color:#7a4b00;font-weight:600}.chip{background:#eef2f8;color:#1e2a46;border-radius:999px;padding:4px 10px;font-size:13px}
 .summary{white-space:pre-wrap;line-height:1.65;font-size:15px}
 .transcript{line-height:1.7;font-size:15px;max-height:60vh;overflow:auto;background:#fafbfe;border:1px solid #e5e7eb;border-radius:10px;padding:12px;white-space:pre-wrap}
 .btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
@@ -636,7 +676,7 @@ def render_result(job_id: str, t: str, job=None, demo: bool = False):
     copy_text = copy_text.replace("</", "<\\/")
     jid = e(job_id)
     body = f"""<div class="hero">{'<div class="sub" style="margin-bottom:6px">📌 ตัวอย่างผลลัพธ์จริง (เปิดดูได้ตลอด ไม่หมดอายุ)</div>' if demo else ''}<h1>✅ ถอดเสียงเรียบร้อย</h1><div class="sub">{e(job.get('title') or '')}</div>
-<div class="meta"><span class="chip">📺 {plat}</span><span class="chip">⏱ {e(job.get('duration_text') or '-')}</span><span class="chip">🗣 {e(job.get('language') or '-')}</span></div></div>
+<div class="meta"><span class="chip">📺 {plat}</span><span class="chip">⏱ {e(job.get('duration_text') or '-')}</span><span class="chip">🗣 {e(job.get('language') or '-')}</span><span class="chip cat">🏷️ {e(job.get('category') or 'อื่นๆ')}</span></div></div>
 <div class="card"><h2>📝 สรุปภาษาไทย</h2><div class="summary">{e(job.get('summary') or '-')}</div></div>
 <div class="card"><h2>📄 ข้อความถอดเสียงทั้งหมด</h2><div class="transcript" id="tr">{tr_html}</div>
 <div class="btns"><button class="btn primary" id="copy" onclick="cp()">📋 คัดลอกข้อความ</button></div>
