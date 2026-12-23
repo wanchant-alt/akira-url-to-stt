@@ -487,7 +487,8 @@ def root():
 <p class="summary">1. ส่งลิงก์คลิปจาก YouTube (พร้อมคำว่า "ถอดเสียง"), TikTok, Instagram หรือ Facebook เข้าแชต LINE บอท Akira
 2. บอทจะตอบกลับทันทีพร้อมปุ่ม "🔄 ดูผลลัพธ์ใน LINE" และลิงก์หน้าเว็บที่รีเฟรชเอง
 3. เมื่อเสร็จแล้วสามารถอ่านสรุปภาษาไทย คัดลอกข้อความ หรือดาวน์โหลดไฟล์ TXT / SRT / VTT ได้เลย</p>
-<p class="muted">หมายเหตุ: ระบบรันบนแพ็กเกจฟรี หากไม่ได้ใช้งานเกิน 15 นาที คลิปแรกอาจใช้เวลาปลุกเซิร์ฟเวอร์ประมาณ 30–50 วินาที</p></div>"""
+<div class="btns"><a class="btn primary" href="/demo">👀 ดูตัวอย่างผลลัพธ์</a></div>
+<p class="muted">หมายเหตุ: หากเซิร์ฟเวอร์พักอยู่ ครั้งแรกอาจใช้เวลาปลุกสักครู่</p></div>"""
     return HTMLResponse(page_shell("Akira ถอดเสียงคลิปวิดีโอ", body, False), headers=NO_STORE)
 
 
@@ -599,7 +600,12 @@ NO_STORE = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex"}
 
 @app.get("/r/{job_id}", response_class=HTMLResponse)
 def result_page(job_id: str, t: str = ""):
-    job = check_view(job_id, t)
+    return render_result(job_id, t)
+
+
+def render_result(job_id: str, t: str, job=None, demo: bool = False):
+    if job is None:
+        job = check_view(job_id, t)
     if not job:
         return HTMLResponse(page_shell("ไม่พบผลลัพธ์",
             '<div class="card center"><h2>❓ ไม่พบผลลัพธ์</h2><p class="muted">ลิงก์อาจไม่ถูกต้อง หรือผลลัพธ์หมดอายุ (เซิร์ฟเวอร์รีสตาร์ท)<br>ส่งลิงก์คลิปเข้า Akira อีกครั้งได้เลย</p></div>',
@@ -617,6 +623,8 @@ def result_page(job_id: str, t: str = ""):
 <div class="card"><div class="err">{e(job.get('error') or 'เกิดข้อผิดพลาด')}</div>
 <p class="muted">ส่งลิงก์คลิปเข้า Akira อีกครั้งเพื่อลองใหม่ได้</p></div>"""
         return HTMLResponse(page_shell("ถอดเสียงไม่สำเร็จ", body, False), headers=NO_STORE)
+    dl_base = "/demo/download" if demo else f"/r/{e(job_id)}/download"
+    q = "" if demo else f"?t={e(job['token'])}"
     tok = e(job["token"])
     segs = job.get("segments") or []
     if segs:
@@ -627,12 +635,12 @@ def result_page(job_id: str, t: str = ""):
     copy_text = json.dumps((job.get("summary") or "") + "\n\n" + (job.get("transcript") or ""), ensure_ascii=False)
     copy_text = copy_text.replace("</", "<\\/")
     jid = e(job_id)
-    body = f"""<div class="hero"><h1>✅ ถอดเสียงเรียบร้อย</h1><div class="sub">{e(job.get('title') or '')}</div>
+    body = f"""<div class="hero">{'<div class="sub" style="margin-bottom:6px">📌 ตัวอย่างผลลัพธ์จริง (เปิดดูได้ตลอด ไม่หมดอายุ)</div>' if demo else ''}<h1>✅ ถอดเสียงเรียบร้อย</h1><div class="sub">{e(job.get('title') or '')}</div>
 <div class="meta"><span class="chip">📺 {plat}</span><span class="chip">⏱ {e(job.get('duration_text') or '-')}</span><span class="chip">🗣 {e(job.get('language') or '-')}</span></div></div>
 <div class="card"><h2>📝 สรุปภาษาไทย</h2><div class="summary">{e(job.get('summary') or '-')}</div></div>
 <div class="card"><h2>📄 ข้อความถอดเสียงทั้งหมด</h2><div class="transcript" id="tr">{tr_html}</div>
 <div class="btns"><button class="btn primary" id="copy" onclick="cp()">📋 คัดลอกข้อความ</button></div>
-<div class="btns"><a class="btn dl" href="/r/{jid}/download/txt?t={tok}">⬇️ TXT</a><a class="btn dl" href="/r/{jid}/download/srt?t={tok}">⬇️ SRT</a><a class="btn dl" href="/r/{jid}/download/vtt?t={tok}">⬇️ VTT</a></div></div>
+<div class="btns"><a class="btn dl" href="{dl_base}/txt{q}">⬇️ TXT</a><a class="btn dl" href="{dl_base}/srt{q}">⬇️ SRT</a><a class="btn dl" href="{dl_base}/vtt{q}">⬇️ VTT</a></div></div>
 <script>
 var COPY_TEXT = {copy_text};
 function cp(){{var b=document.getElementById('copy');
@@ -641,3 +649,40 @@ function fb(){{var ta=document.createElement('textarea');ta.value=COPY_TEXT;docu
 if(navigator.clipboard&&navigator.clipboard.writeText){{navigator.clipboard.writeText(COPY_TEXT).then(ok,fb)}}else{{fb()}}}}
 </script>"""
     return HTMLResponse(page_shell("ผลถอดเสียงคลิป", body, False), headers=NO_STORE)
+
+
+# ---------------------------------------------------------------- permanent demo
+DEMO_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo_data.json")
+
+
+def demo_job():
+    try:
+        with open(DEMO_PATH, encoding="utf-8") as f:
+            job = json.load(f)
+    except (OSError, ValueError):
+        return None
+    job["files"] = dict(job.get("files") or {})
+    job["files"]["txt"] = build_txt(job)
+    return job
+
+
+@app.api_route("/demo", methods=["GET", "HEAD"], response_class=HTMLResponse)
+def demo_page():
+    job = demo_job()
+    if not job:
+        return HTMLResponse(page_shell("ไม่พบตัวอย่าง", '<div class="card center"><h2>❓ ไม่พบตัวอย่าง</h2></div>', False),
+                            status_code=404)
+    return render_result("demo", "", job=job, demo=True)
+
+
+@app.get("/demo/download/{fmt}")
+def demo_download(fmt: str):
+    job = demo_job()
+    if not job:
+        return PlainTextResponse("ไม่พบตัวอย่าง", status_code=404)
+    if fmt not in ("txt", "srt", "vtt"):
+        return PlainTextResponse("รูปแบบไฟล์ไม่ถูกต้อง", status_code=400)
+    content = job["files"].get(fmt, "")
+    mime = {"txt": "text/plain", "srt": "application/x-subrip", "vtt": "text/vtt"}[fmt]
+    return Response(content=content.encode("utf-8"), media_type=f"{mime}; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="akira_demo.{fmt}"'})
