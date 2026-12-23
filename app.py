@@ -35,6 +35,7 @@ PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
 AUDIO_BITRATE = os.environ.get("AUDIO_BITRATE", "40k")
 YTDLP_COOKIES = os.environ.get("YTDLP_COOKIES_FILE", "")
 YOUTUBE_GEMINI_FALLBACK = os.environ.get("YOUTUBE_GEMINI_FALLBACK", "1") == "1"
+YOUTUBE_PREFER_GEMINI = os.environ.get("YOUTUBE_PREFER_GEMINI", "1") == "1"
 
 os.makedirs(CACHE_DIR, exist_ok=True)
 
@@ -253,6 +254,10 @@ def pipeline(job_id: str) -> None:
                 raise PipelineError(f"คลิปยาว {fmt_duration(duration)} เกินที่รองรับ (ไม่เกิน {MAX_DURATION_SEC // 60} นาที)")
             update_job(job_id, title=title, duration_sec=duration, duration_text=fmt_duration(duration),
                        step="กำลังดึงเสียงจากคลิป")
+            if platform == "YouTube" and YOUTUBE_PREFER_GEMINI:
+                # Render's data-center IP is blocked by YouTube, so skip the doomed yt-dlp download (~50 s saved).
+                youtube_via_gemini(job_id, url, title, duration)
+                return
 
             out_tpl = os.path.join(workdir, "src.%(ext)s")
             r = run_cmd(ytdlp_base() + ["-f", "bestaudio/best", "--max-filesize", "200M",
